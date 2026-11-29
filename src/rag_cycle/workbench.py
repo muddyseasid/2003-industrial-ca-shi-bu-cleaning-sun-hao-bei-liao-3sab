@@ -1,8 +1,8 @@
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from math import isfinite
 
 from .settings import SPEC
-from .laundry_intake.service import instant, read_fixture, signature, snapshot
+from .laundry_intake.service import apply_stock, batch_stock, instant, read_fixture, signature, snapshot
 from .textile_features.service import describe
 from .mass_regression.service import fit, predict
 from .mass_regression.explain import local_probe, training_identity
@@ -16,6 +16,8 @@ class Workbench:
         self.payload = payload
         self.cutoff = instant(payload['cutoff'])
         self.rows, self.exceptions = snapshot(payload['tickets'], self.cutoff)
+        self.stocks = batch_stock(payload.get('inventory'))
+        self.rows = tuple(apply_stock(row, self.stocks) for row in self.rows)
         self.split = split_samples(self.rows, self.cutoff)
         self.model = fit(self.split.train)
         self.audit = assess(self.model, self.split)
@@ -50,8 +52,13 @@ class Workbench:
         if row is None:
             raise LookupError('没有该待处理单据')
         outcome = asdict(predict(self.model, row))
+        variants = [asdict(predict(self.model, replace(row, readings=weighing)))
+                    for weighing in row.weighings]
         return {'id': row.ticket, 'group': row.group, 'received': row.received.isoformat(),
                 'revision': row.revision, 'measurements': dict(zip(SPEC['features'], row.readings)),
+                'weighings': [dict(zip(SPEC['features'], weighing)) for weighing in row.weighings],
+                'predictions': [item['value'] for item in variants],
+                'disputed': row.disputed, 'reweighed': row.reweighed, 'stock': row.stock,
                 'model': outcome, 'sensitivity': local_probe(self.model, row)}
 
     def compare(self, capacity=None, limit=None):

@@ -23,3 +23,7 @@
 | TRAP-54 | 重算读取旧特征快照 | 更改观测数值后特征向量重新投影 | `src/rag_cycle/textile_features/service.py` | `tests/test_features.py::test_changed_readings_are_reflected` |
 | TRAP-24 | 资源超账 | 零额度不产生安排量 | `src/rag_cycle/stock_issues/service.py` | `tests/test_planning.py::test_zero_capacity_cannot_allocate` |
 | TRAP-26 | 重试重复签发 | 重复签发返回原凭证 | `src/rag_cycle/return_register/service.py` | `tests/test_ledger.py::test_duplicate_issue_keeps_first_receipt` |
+| TRAP-61 | 同批称重冲突整单作废误了开工 | 各份可信读数都保留，按最小可支持整包签发 | `src/rag_cycle/laundry_intake/service.py` `src/rag_cycle/stock_issues/business.py` | `tests/test_reweigh.py::test_same_batch_conflict_keeps_every_weighing` |
+| TRAP-62 | 争议实绩泄漏进训练 | 争议标签移出训练与留出验证 | `src/rag_cycle/loss_backtest/service.py` | `tests/test_reweigh.py::test_disputed_label_never_enters_training` |
+| TRAP-63 | 整包量超过某份待核重量或库存 | 签发量不超过任何待核重量与实盘库存 | `src/rag_cycle/stock_issues/business.py` | `tests/test_reweigh.py::test_issue_ceiling_respects_every_weight_and_stock` |
+| TRAP-64 | 晚到复称覆盖原凭证 | 复称只刷新待签安排，原凭证可回查 | `src/rag_cycle/laundry_intake/service.py` | `tests/test_reweigh.py::test_late_reweigh_only_changes_pending_plan` |

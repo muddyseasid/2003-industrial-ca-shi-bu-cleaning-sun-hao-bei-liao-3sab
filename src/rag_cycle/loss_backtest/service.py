@@ -18,12 +18,18 @@ class Split:
 
 
 def split_samples(rows, cutoff):
-    """Training labels must have matured before the holdout period starts."""
+    """Training labels must have matured before the holdout period starts.
+
+    A disputed truth (contested weighing or contested label) stays out of both
+    training and validation, so it cannot leak into the model or its scores.
+    """
     horizon = cutoff - timedelta(days=8)
     train, audit, pending, purged = [], [], [], []
     for row in rows:
         if row.actual is None:
             pending.append(row)
+        elif row.disputed:
+            purged.append(row)
         elif row.observed >= horizon:
             audit.append(row)
         elif row.verified < horizon:

@@ -18,6 +18,7 @@ docker compose exec -T app python -m rag_cycle.cli export
 
 - 备料必须按包向上取整。
 - 货主可交付量严禁超过本批独立库存和实际重量。
+- 同批称重冲突保留各份可采信读数，按最小可支持整包签发，首包也能赶上开工；争议实绩不进训练。签发整包量不超过任何待核重量或本批实盘库存。晚到复称只刷新待签安排，原凭证仍可回查。
 - 在预览中检查复核卡、模型留出验证和已安排数量。签发须传该预览指纹以及当前签发指纹。重复签发回读原凭证，旧版本与并行写入发生冲突时保留最新记录。
 - `GET /api/profile` 查看隔离记录，`GET /api/model/audit` 查看训练与留出验证，`GET /api/tickets/{ticket}` 回查观测源。`GET /api/plan` 预览，`POST /api/plan/issue` 签发。`GET /api/export` 下载清单，`GET /api/compare?capacity=0` 回读额度变更在各区域的调入调出。单据依据显示测量扰动对预测的影响。
 

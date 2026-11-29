@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -70,13 +71,61 @@ def decode(source):
     revision = source['revision']
     if type(revision) is not int or revision < 1:
         raise ValueError('修订号必须为正整数')
+    reweigh = source.get('reweigh', source.get('late_reweigh', False))
+    if not isinstance(reweigh, bool):
+        raise ValueError('复称标记必须为布尔值')
+    stock = source.get('stock')
+    if stock is not None:
+        stock = finite(stock)
+        if stock < 0:
+            raise ValueError('实盘库存不能为负数')
     return Record(required_text(source, 'ticket'), required_text(source, 'group'), zone,
-                  observed, received, readings, actual, verified, revision)
+                  observed, received, readings, actual, verified, revision,
+                  disputed=False, reweighed=reweigh, stock=stock)
+
+
+def _conservative(weighings):
+    """One canonical weighing per ticket: least material first, then stable tuple order."""
+    return min(weighings, key=lambda weight: (weight[0], weight))
+
+
+def _merge_same_batch(ticket, variants, diagnostics):
+    """Same batch, same revision, several credible records: keep every weighing.
+
+    Weighing conflicts keep every reading for conservative planning. A label is
+    admissible only when all copies agree and no weighing is contested; otherwise
+    the label is withheld from the record so it can never reach training.
+    """
+    base = variants[0]
+    weighings = tuple(sorted({row.readings for row in variants}))
+    truths = {(row.actual, row.verified) for row in variants}
+    contested_weight = len(weighings) > 1
+    contested_label = len(truths) > 1
+    # Keep an agreed truth for readback, but a disputed record is never trained.
+    actual, verified = (None, None) if contested_label else next(iter(truths))
+    stocks = [row.stock for row in variants if row.stock is not None]
+    reweighed = any(row.reweighed for row in variants)
+    merged = replace(base, readings=_conservative(weighings), alternatives=weighings,
+                     actual=actual, verified=verified,
+                     disputed=contested_weight or contested_label,
+                     reweighed=reweighed,
+                     stock=min(stocks) if stocks else None)
+    diagnostics.append({'ticket': ticket,
+                        'reason': '同批称重冲突' if contested_weight and not reweighed else
+                                  '晚到复称' if reweighed else '同批实绩冲突',
+                        'weighings': len(weighings), 'label_retained': actual is not None})
+    return merged
 
 
 def snapshot(rows, cutoff):
-    """A conflicting final revision quarantines the ticket. A later receipt cannot hide the earlier version."""
+    """A conflicting final revision quarantines the ticket. A later receipt cannot hide the earlier version.
+
+    Same-batch weighing conflicts are not discarded: all credible readings stay on
+    the record for conservative planning, while any disputed label is withheld.
+    Late re-weigh records only refresh a still-pending arrangement.
+    """
     candidates = defaultdict(list)
+    late = []
     diagnostics = []
     for line, payload in enumerate(rows, start=1):
         try:
@@ -85,21 +134,77 @@ def snapshot(rows, cutoff):
             diagnostics.append({'line': line, 'reason': '无效证据', 'detail': str(exc)})
             continue
         if row.received > cutoff:
-            diagnostics.append({'ticket': row.ticket, 'reason': '收单晚于截点'})
+            if row.reweighed:
+                # Re-weigh evidence is late by nature; it can only revise a pending plan.
+                late.append(replace(row, actual=None, verified=None))
+                diagnostics.append({'ticket': row.ticket, 'reason': '晚到复称'})
+            else:
+                diagnostics.append({'ticket': row.ticket, 'reason': '收单晚于截点'})
             continue
         if row.verified and row.verified > cutoff:
-            row = Record(row.ticket, row.group, row.zone, row.observed, row.received,
-                         row.readings, None, None, row.revision)
+            # A future confirmation is not evidence at this cutoff; keep everything else.
+            row = replace(row, actual=None, verified=None)
         candidates[row.ticket].append(row)
     selected = []
     for ticket, revisions in sorted(candidates.items()):
         latest = max(row.revision for row in revisions)
-        distinct = {row for row in revisions if row.revision == latest}
-        if len(distinct) != 1:
-            diagnostics.append({'ticket': ticket, 'reason': '同修订号证据冲突'})
+        distinct = list(dict.fromkeys(row for row in revisions if row.revision == latest))
+        if len(distinct) == 1:
+            selected.append(distinct[0])
             continue
-        selected.append(distinct.pop())
-    return selected, diagnostics
+        base = distinct[0]
+        # Same batch = same group and zone; a repeated weighing may carry its own
+        # observation minute. A zone mismatch is a genuine conflict, not a reweigh.
+        if all(row.group == base.group and row.zone == base.zone for row in distinct):
+            selected.append(_merge_same_batch(ticket, distinct, diagnostics))
+        else:
+            diagnostics.append({'ticket': ticket, 'reason': '同修订号证据冲突'})
+    by_ticket = {row.ticket: row for row in selected}
+    for row in late:
+        original = by_ticket.get(row.ticket)
+        if original is None:
+            diagnostics.append({'ticket': row.ticket, 'reason': '复称缺少原始记录'})
+            continue
+        if original.actual is not None:
+            diagnostics.append({'ticket': row.ticket, 'reason': '复称对象已确认，未改动实绩'})
+            continue
+        if (row.group, row.zone) != (original.group, original.zone):
+            diagnostics.append({'ticket': row.ticket, 'reason': '复称与原始批次不符'})
+            continue
+        weighings = tuple(sorted({*original.weighings, row.readings}))
+        stocks = [value for value in (original.stock, row.stock) if value is not None]
+        by_ticket[row.ticket] = replace(
+            original, readings=_conservative(weighings), alternatives=weighings,
+            disputed=len(weighings) > 1 or original.disputed, reweighed=True,
+            stock=min(stocks) if stocks else None)
+    return [by_ticket[row.ticket] for row in selected], diagnostics
+
+
+
+def batch_stock(inventory):
+    """Physical on-hand inventory (kg), keyed by ticket line or batch group."""
+    if inventory is None:
+        return {}
+    if not isinstance(inventory, dict):
+        raise ValueError('实盘库存须按单号映射')
+    stock = {}
+    for ticket, value in inventory.items():
+        if not isinstance(ticket, str) or not ticket.strip():
+            raise ValueError('实盘库存单号无效')
+        amount = finite(value)
+        if amount < 0:
+            raise ValueError('实盘库存不能为负数')
+        stock[ticket.strip()] = amount
+    return stock
+
+
+def apply_stock(row, stocks):
+    """Declared on-hand inventory is authoritative; ticket line wins over batch line."""
+    if row.ticket in stocks:
+        return replace(row, stock=stocks[row.ticket])
+    if row.group in stocks:
+        return replace(row, stock=stocks[row.group])
+    return row
 
 
 def read_fixture():

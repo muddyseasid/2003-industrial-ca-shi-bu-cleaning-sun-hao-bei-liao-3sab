@@ -39,8 +39,9 @@ def export_plan(plan):
 
     buffer = StringIO()
     stream = csv.writer(buffer, lineterminator='\r\n')
-    stream.writerow(('单号', '区域', '组合', '状态', '模型预估', '需求', '安排', '处理依据'))
+    stream.writerow(('单号', '区域', '组合', '状态', '模型预估', '需求', '安排', '处理依据', '争议', '复称'))
     for row in plan['rows']:
-        stream.writerow(tuple(value(row[key]) for key in
-                              ('ticket', 'zone', 'group', 'status', 'prediction', 'requested', 'units', 'reason')))
+        stream.writerow(tuple(value(row.get(key)) for key in
+                              ('ticket', 'zone', 'group', 'status', 'prediction', 'requested',
+                               'units', 'reason', 'disputed', 'reweighed')))
     return buffer.getvalue()
